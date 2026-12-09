@@ -1,119 +1,106 @@
 package br.org.edu.ifrn.LojaCarro.services;
 
-import br.org.edu.ifrn.LojaCarro.CarroException;
 import br.org.edu.ifrn.LojaCarro.model.Carro;
-import br.org.edu.ifrn.LojaCarro.model.Log;
+import br.org.edu.ifrn.LojaCarro.model.SituacaoVeiculo;
 import br.org.edu.ifrn.LojaCarro.repository.CarroRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 
-import java.time.LocalDate;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.List;
-import java.util.Optional;
+import java.util.UUID;
 
 @Service
 public class CarroService {
 
     @Autowired
-    public CarroRepository carroRepository;
+    private CarroRepository carroRepository;
 
     @Autowired
-    public LogService logService;
+    private LogService logService;
 
-    public Carro save(Carro c) {
-        Carro savedCarro = carroRepository.save(c);
+    private final String PASTA_IMAGENS = "IMG/";
+    private static final List<String> TIPOS_PERMITIDOS = List.of(
+            "image/jpeg", "image/jpg", "image/png", "image/webp"
+    );
 
-        if(savedCarro.getPreco() >= 0){
-            Log log = new Log();
-            log.setHorario(LocalDate.now());
-            log.setIdCarro(savedCarro.getId());
-            log.setIdUsuario(1L);
-            log.setOperacao("salvar carro");
-            log.setParametros("Preco = " + c.getPreco());
-            logService.save(log);
-        }else{
-            System.out.println("Erro ao salvar o carro: " + c);
-        }
-
-        return savedCarro;
-    }
-
-    // Novo método para deletar por ID
-    public void deleteById(Long id) {
-        if(id <= 0){
-            throw new CarroException("O ID do carro não pode ser negativo. ID fornecido: " + id);
-        }
-        carroRepository.deleteById(id);
-    }
-
-    // Novo método para pesquisar por ID
-    public Optional<Carro> findById(Long id) {
-        if(id <= 0){
-            throw new CarroException("O ID do carro não pode ser negativo. ID fornecido: " + id);
-        }
-        return carroRepository.findById(id);
-    }
-
-    // Novo método para listar todos os carros
-    public List<Carro> findAll() {
+    public List<Carro> listarTodos() {
         return carroRepository.findAll();
     }
 
-    public Optional<Carro> findByModelo(String modelo) {
-        validarModelo(modelo);
-        return carroRepository.findFirstByModelo(modelo);
+    public Carro buscarPorId(Long id) {
+        return carroRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Veículo não encontrado."));
     }
 
-    public Carro saveFromLegacy(String modelo, double preco) {
-        Carro carro = new Carro(modelo, LocalDate.now().getYear(), preco);
-        return save(carro);
-    }
-
-    public Carro updateByModelo(String modelo, double preco) {
-        Carro carro = localizarCarroPorModelo(modelo);
-        validarPreco(preco);
-        carro.setPreco(preco);
-        return carroRepository.save(carro);
-    }
-
-    public Carro deleteByModelo(String modelo) {
-        Carro carro = localizarCarroPorModelo(modelo);
-        carroRepository.delete(carro);
-        return carro;
-    }
-
-    // Método para atualizar (usa o save existente, mas pode ser renomeado se preferir)
-    public Carro update(Carro c) {
-        if (c.getId() == null) {
-            throw new CarroException("O ID do carro para atualização não pode ser nulo.");
+    public Carro salvar(Carro carro, MultipartFile imagem) throws IOException {
+        if (imagem == null || imagem.isEmpty()) {
+            throw new IllegalArgumentException("A fotografia principal do veículo é obrigatória.");
         }
-        if (!carroRepository.existsById(c.getId())) {
-            throw new CarroException("Carro com ID " + c.getId() + " não encontrado para atualização.");
+        String nomeArquivo = salvarImagem(imagem);
+        carro.setCaminhoImagem(nomeArquivo);
+        if (carro.getSituacao() == null) {
+            carro.setSituacao(SituacaoVeiculo.DISPONIVEL);
         }
-        validarModelo(c.getModelo());  // Valida o modelo antes de atualizar
-        validarPreco(c.getPreco());
-        return carroRepository.save(c);  // Retorna o carro salvo para feedback
+
+        Carro salvo = carroRepository.save(carro);
+        logService.registrarEEnviarLog(salvo.getId(), "Novo veículo cadastrado na loja");
+        return salvo;
     }
 
-    // Validação do modelo
-    private void validarModelo(String modelo) {
-        if (modelo == null || modelo.trim().isEmpty()) {
-            throw new CarroException("O modelo do carro não pode estar vazio.");
+    public Carro atualizar(Long id, Carro dados, MultipartFile imagem) throws IOException {
+        Carro existente = buscarPorId(id);
+
+        existente.setMarca(dados.getMarca());
+        existente.setModelo(dados.getModelo());
+        existente.setAnoFabricacao(dados.getAnoFabricacao());
+        existente.setAnoModelo(dados.getAnoModelo());
+        existente.setCor(dados.getCor());
+        existente.setQuilometragem(dados.getQuilometragem());
+        existente.setTipoCombustivel(dados.getTipoCombustivel());
+        existente.setTipoTransmissao(dados.getTipoTransmissao());
+        existente.setPreco(dados.getPreco());
+        existente.setDescricao(dados.getDescricao());
+        if (dados.getSituacao() != null) {
+            existente.setSituacao(dados.getSituacao());
         }
-        if (modelo.length() >= 5) {
-            throw new CarroException("O modelo do carro deve ter menos de 5 caracteres. Tamanho atual: " + modelo.length());
+        if (imagem != null && !imagem.isEmpty()) {
+            existente.setCaminhoImagem(salvarImagem(imagem));
         }
+
+        Carro atualizado = carroRepository.save(existente);
+        logService.registrarEEnviarLog(atualizado.getId(), "Veículo atualizado");
+        return atualizado;
     }
 
-    private void validarPreco(double preco) {
-        if (preco < 0) {
-            throw new CarroException("O preço do carro não pode ser negativo. Valor fornecido: " + preco);
-        }
+    public Carro alterarSituacao(Long id, SituacaoVeiculo novaSituacao) {
+        Carro carro = buscarPorId(id);
+        carro.setSituacao(novaSituacao);
+        Carro atualizado = carroRepository.save(carro);
+        logService.registrarEEnviarLog(atualizado.getId(), "Situação alterada para " + novaSituacao);
+        return atualizado;
     }
 
-    private Carro localizarCarroPorModelo(String modelo) {
-        validarModelo(modelo);
-        return carroRepository.findFirstByModelo(modelo)
-                .orElseThrow(() -> new CarroException("Carro com modelo " + modelo + " não encontrado."));
+    private String salvarImagem(MultipartFile imagem) throws IOException {
+        if (imagem.getSize() > 5 * 1024 * 1024) {
+            throw new IllegalArgumentException("A imagem excede o limite de 5MB.");
+        }
+        String contentType = imagem.getContentType();
+        if (contentType == null || !TIPOS_PERMITIDOS.contains(contentType.toLowerCase())) {
+            throw new IllegalArgumentException("Formato inválido. Use JPG, JPEG, PNG ou WebP.");
+        }
+
+        Path diretorio = Paths.get(PASTA_IMAGENS);
+        if (!Files.exists(diretorio)) {
+            Files.createDirectories(diretorio);
+        }
+
+        String nomeArquivo = UUID.randomUUID() + "_" + imagem.getOriginalFilename();
+        Files.copy(imagem.getInputStream(), diretorio.resolve(nomeArquivo));
+        return nomeArquivo;
     }
 }
